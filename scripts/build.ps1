@@ -41,7 +41,7 @@ Invoke-ps2exe `
     -Product 'OneNote Replace' `
     -Description 'Local find and replace for the current OneNote page' `
     -Company 'Vasily S. Levin' `
-    -Version '0.1.0'
+    -Version '3.3.0'
 
 $hash = Get-FileHash -Algorithm SHA256 -LiteralPath $outputFile
 $hashLine = "$($hash.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($outputFile))"
