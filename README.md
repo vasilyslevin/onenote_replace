@@ -13,6 +13,7 @@ OneNote Replace is a small, source-auditable Windows utility for finding and rep
 - Detects page changes between analysis and update.
 - Creates a local XML backup before applying replacements.
 - Resets colored colons to `#000000` or automatic color through minimal-outline updates.
+- Colors selected words in place without touching adjacent text or markup.
 - Contains no network or telemetry code.
 
 ## Formatting safety
@@ -33,6 +34,14 @@ A colon that already uses the target color is not a match, an uncolored colon is
 
 Every gate from the replacement path applies: preview, white canvas, minimal outlines, local backup, and page-change detection. The payload validator refuses a full-page submission, an outline from another page, and an outline without a change before OneNote is called.
 
+## Word coloring (v3.5)
+
+**Preview word color** reads the Find text, the case and whole-word options, and the `#RRGGBB` color, then lists every word it would color and the outlines it would change. **Color words** wraps each matched word in its own `span` with that color.
+
+The wrap happens inside the existing text run, so the surrounding font, size, emphasis, and hyperlink destination stay as they were. A word in a link name is colored inside the anchor and the destination keeps its original value, including a URL that contains the same word. A word already painted with the target color is skipped, and a match inside an attribute or URL is never treated as visible text.
+
+The same gates apply: preview, white canvas, minimal outlines, local backup, and page-change detection.
+
 ## Tests
 
 The engine tests run without OneNote and without Windows Forms, against constructed page XML:
@@ -41,7 +50,7 @@ The engine tests run without OneNote and without Windows Forms, against construc
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Engine.ps1
 ```
 
-The suite covers the minimal-outline invariant, payload refusal, the canvas guard, backup creation, page-change abort, hyperlink preservation, and colon reset. The script exits with code 1 when a test fails.
+The suite covers the minimal-outline invariant, payload refusal, the canvas guard, backup creation, page-change abort, hyperlink preservation, colon reset, and word coloring. The script exits with code 1 when a test fails.
 
 ## Requirements
 

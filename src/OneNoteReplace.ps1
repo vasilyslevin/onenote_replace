@@ -264,6 +264,61 @@ function Reset-ColonColorsInMarkup([string]$Fragment, [string]$TargetColor) {
     return [pscustomobject]@{ Success = $true; Count = $count; LinkCount = $linkCount; Content = $output.ToString() }
 }
 
+function Add-WordColorInMarkup([string]$Fragment, $Regex, [string]$Color) {
+    # Wraps each matched word in its own span. Tag text, entity text, and adjacent runs stay untouched.
+    $target = ConvertTo-ColorToken $Color
+    if ($target -notmatch '^#[0-9a-f]{6}$') { throw "Enter a word color as #RRGGBB, not '$Color'." }
+    $tokens = Get-MarkupTokens $Fragment
+    if ($null -eq $tokens) { return [pscustomobject]@{ Success = $false; Count = 0; LinkCount = 0; Content = $Fragment } }
+
+    $output = New-Object Text.StringBuilder
+    $colorStack = New-Object System.Collections.Generic.List[object]
+    $depth = 0
+    $linkDepth = 0
+    $count = 0
+    $linkCount = 0
+
+    foreach ($token in $tokens) {
+        if ($token.Kind -eq 'Tag') {
+            $output.Append($token.Value) | Out-Null
+            $info = Get-TagInfo $token.Value
+            if ($null -eq $info) { continue }
+            if ($info.IsClose) {
+                if ($info.Name -eq 'a' -and $linkDepth -gt 0) { $linkDepth-- }
+                if ($depth -gt 0) { $depth-- }
+                while ($colorStack.Count -gt 0 -and $colorStack[$colorStack.Count - 1].Depth -ge $depth) {
+                    $colorStack.RemoveAt($colorStack.Count - 1)
+                }
+                continue
+            }
+            $style = Get-TagAttribute $token.Value 'style'
+            $color = Get-StyleColor $style
+            if ($null -ne $color -and -not $info.IsSelfClose) {
+                $colorStack.Add([pscustomobject]@{ Depth = $depth; Color = (ConvertTo-ColorToken $color) })
+            }
+            if ($info.Name -eq 'a' -and -not $info.IsSelfClose) { $linkDepth++ }
+            if (-not $info.IsSelfClose) { $depth++ }
+            continue
+        }
+
+        $alreadyColored = ($colorStack.Count -gt 0 -and [string]$colorStack[$colorStack.Count - 1].Color -eq $target)
+        if ($alreadyColored) { $output.Append($token.Value) | Out-Null; continue }
+
+        foreach ($chunkValue in [Text.RegularExpressions.Regex]::Split($token.Value, '(&#[0-9]+;|&#x[0-9A-Fa-f]+;|&[A-Za-z][A-Za-z0-9]+;)')) {
+            $chunk = [string]$chunkValue
+            if ($chunk.Length -eq 0) { continue }
+            if ($chunk -match '^(&#[0-9]+;|&#x[0-9A-Fa-f]+;|&[A-Za-z][A-Za-z0-9]+;)$') { $output.Append($chunk) | Out-Null; continue }
+            $matches = $Regex.Matches($chunk)
+            if ($matches.Count -eq 0) { $output.Append($chunk) | Out-Null; continue }
+            $count += $matches.Count
+            if ($linkDepth -gt 0) { $linkCount += $matches.Count }
+            $output.Append($Regex.Replace($chunk, [Text.RegularExpressions.MatchEvaluator]{ param($match) '<span style="color:' + $target + '">' + $match.Value + '</span>' })) | Out-Null
+        }
+    }
+
+    return [pscustomobject]@{ Success = $true; Count = $count; LinkCount = $linkCount; Content = $output.ToString() }
+}
+
 function Get-CanvasColor {
     # OneNote COM does not expose the canvas color. The operator confirms it through this documented override.
     $value = $env:ONENOTE_CANVAS_COLOR
@@ -459,6 +514,7 @@ function Invoke-MinimalOutlineAnalysis($Snapshot, [string]$Mode, $Regex, [string
         switch ($Mode) {
             'replace' { $result = Replace-TextInMarkup $fragment $Regex $Value }
             'colon' { $result = Reset-ColonColorsInMarkup $fragment $Value }
+            'word' { $result = Add-WordColorInMarkup $fragment $Regex $Value }
             default { throw "Unknown minimal-outline mode: $Mode" }
         }
         if (-not $result.Success) { $skippedBlocks++; continue }
@@ -536,6 +592,19 @@ function Get-ColonColorAnalysis($Snapshot, [string]$TargetColor) {
     }
 }
 
+function Get-WordColorAnalysis($Snapshot, $Regex, [string]$Color) {
+    $result = Invoke-MinimalOutlineAnalysis $Snapshot 'word' $Regex $Color
+    return [pscustomobject]@{
+        Count = $result.Count
+        HyperlinkMatches = $result.LinkCount
+        ChangedBlocks = $result.ChangedBlocks
+        ChangedOutlines = $result.ChangedOutlines
+        SkippedBlocks = $result.SkippedBlocks
+        Preview = $result.Preview
+        UpdateXml = $result.UpdateXml
+    }
+}
+
 function Save-Backup($Snapshot, [string]$Folder) {
     $script:stage = 'save local backup'
     if ([string]::IsNullOrWhiteSpace($Folder)) {
@@ -568,6 +637,17 @@ function Get-ColonFormAnalysis {
     return [pscustomobject]@{ OneNote = $oneNote; Snapshot = $snapshot; Analysis = $analysis; Target = $target }
 }
 
+function Get-WordColorFormAnalysis {
+    $color = $colorBox.Text.Trim()
+    if ($color -notmatch '^#[0-9A-Fa-f]{6}$') { throw 'Enter the word color as #RRGGBB, for example #C00000.' }
+    $oneNote = New-Object -ComObject OneNote.Application
+    $pageId = Get-CurrentPageId $oneNote
+    $snapshot = Get-PageSnapshot $oneNote $pageId
+    $regex = New-FindRegex $findBox.Text $caseBox.Checked $wordBox.Checked
+    $analysis = Get-WordColorAnalysis $snapshot $regex $color
+    return [pscustomobject]@{ OneNote = $oneNote; Snapshot = $snapshot; Analysis = $analysis; Color = $color }
+}
+
 function Show-PreviewText($Analysis) {
     $lines = New-Object System.Collections.Generic.List[string]
     $lines.Add('DRY RUN - no changes made')
@@ -598,7 +678,7 @@ function Show-Exception($Exception) {
 }
 
 $form = New-Object Windows.Forms.Form
-$form.Text = 'OneNote Replace v3.4'
+$form.Text = 'OneNote Replace v3.5'
 $form.StartPosition = 'CenterScreen'
 $form.ClientSize = New-Object Drawing.Size(800, 640)
 $form.MinimumSize = New-Object Drawing.Size(816, 679)
@@ -669,15 +749,36 @@ $colonApplyButton.Size = New-Object Drawing.Size(150, 35)
 $colonApplyButton.Text = 'Reset colon colors'
 $form.Controls.Add($colonApplyButton)
 
+$colorLabel = New-Object Windows.Forms.Label
+$colorLabel.Location = New-Object Drawing.Point(18, 217)
+$colorLabel.Size = New-Object Drawing.Size(60, 22)
+$colorLabel.Text = 'Color:'
+$form.Controls.Add($colorLabel)
+$colorBox = New-Object Windows.Forms.TextBox
+$colorBox.Location = New-Object Drawing.Point(80, 214)
+$colorBox.Size = New-Object Drawing.Size(100, 25)
+$colorBox.Text = '#C00000'
+$form.Controls.Add($colorBox)
+$wordPreviewButton = New-Object Windows.Forms.Button
+$wordPreviewButton.Location = New-Object Drawing.Point(190, 210)
+$wordPreviewButton.Size = New-Object Drawing.Size(155, 33)
+$wordPreviewButton.Text = 'Preview word color'
+$form.Controls.Add($wordPreviewButton)
+$wordApplyButton = New-Object Windows.Forms.Button
+$wordApplyButton.Location = New-Object Drawing.Point(357, 210)
+$wordApplyButton.Size = New-Object Drawing.Size(140, 33)
+$wordApplyButton.Text = 'Color words'
+$form.Controls.Add($wordApplyButton)
+
 $statusLabel = New-Object Windows.Forms.Label
-$statusLabel.Location = New-Object Drawing.Point(18, 214)
+$statusLabel.Location = New-Object Drawing.Point(18, 250)
 $statusLabel.Size = New-Object Drawing.Size(760, 24)
 $statusLabel.Text = 'Ready. Use a white page canvas for updates.'
 $form.Controls.Add($statusLabel)
 
 $previewBox = New-Object Windows.Forms.TextBox
-$previewBox.Location = New-Object Drawing.Point(18, 242)
-$previewBox.Size = New-Object Drawing.Size(760, 373)
+$previewBox.Location = New-Object Drawing.Point(18, 278)
+$previewBox.Size = New-Object Drawing.Size(760, 337)
 $previewBox.Anchor = 'Top, Bottom, Left, Right'
 $previewBox.Multiline = $true
 $previewBox.ReadOnly = $true
@@ -777,6 +878,54 @@ $colonApplyButton.Add_Click({
         $statusLabel.Text = "Reset $($a.Count) colon(s)."
         $previewBox.Text = "COMPLETED`r`n`r`nColons reset: $($a.Count)`r`nTarget color: $targetLabel`r`nUpdated outlines: $($a.ChangedOutlines)`r`nBackup: $backup"
         [Windows.Forms.MessageBox]::Show("Reset $($a.Count) colon(s) in $($a.ChangedOutlines) outline(s).`r`n`r`nBackup:`r`n$backup", 'OneNote Replace', [Windows.Forms.MessageBoxButtons]::OK, [Windows.Forms.MessageBoxIcon]::Information) | Out-Null
+    }
+    catch { Show-Exception $_.Exception }
+    finally { $form.UseWaitCursor = $false }
+})
+
+$wordPreviewButton.Add_Click({
+    try {
+        $form.UseWaitCursor = $true
+        $bundle = Get-WordColorFormAnalysis
+        $a = $bundle.Analysis
+        $previewBox.Text = (Show-PreviewText $a)
+        $statusLabel.Text = "Found $($a.Count) word(s) to color $($bundle.Color) in $($a.ChangedOutlines) outline(s)."
+    }
+    catch { Show-Exception $_.Exception }
+    finally { $form.UseWaitCursor = $false }
+})
+
+$wordApplyButton.Add_Click({
+    try {
+        $form.UseWaitCursor = $true
+        $bundle = Get-WordColorFormAnalysis
+        $oneNote = $bundle.OneNote
+        $snapshot = $bundle.Snapshot
+        $a = $bundle.Analysis
+
+        if ($a.Count -eq 0) {
+            [Windows.Forms.MessageBox]::Show('No words matched the Find text.', 'OneNote Replace', [Windows.Forms.MessageBoxButtons]::OK, [Windows.Forms.MessageBoxIcon]::Information) | Out-Null
+            return
+        }
+
+        Assert-WhiteCanvas (Get-CanvasColor) | Out-Null
+        Assert-MinimalUpdatePayload $a.UpdateXml $snapshot | Out-Null
+
+        $question = "Color $($a.Count) word(s) as $($bundle.Color) in $($a.ChangedOutlines) outline(s)?`r`n`r`nUse a white page canvas. Adjacent text, emphasis, and hyperlink destinations remain unchanged. A local XML backup will be created first."
+        $answer = [Windows.Forms.MessageBox]::Show($question, 'Confirm word coloring', [Windows.Forms.MessageBoxButtons]::YesNo, [Windows.Forms.MessageBoxIcon]::Warning, [Windows.Forms.MessageBoxDefaultButton]::Button2)
+        if ($answer -ne [Windows.Forms.DialogResult]::Yes) { return }
+
+        $latestId = Get-CurrentPageId $oneNote
+        $latest = Get-PageSnapshot $oneNote $latestId
+        Assert-PageUnchanged $snapshot $latest | Out-Null
+
+        $backup = Save-Backup $snapshot
+        $script:stage = 'UpdatePageContent with changed outlines only'
+        $oneNote.UpdatePageContent($a.UpdateXml, $snapshot.LastModifiedDate, 2, $false)
+
+        $statusLabel.Text = "Colored $($a.Count) word(s)."
+        $previewBox.Text = "COMPLETED`r`n`r`nWords colored: $($a.Count)`r`nColor: $($bundle.Color)`r`nUpdated outlines: $($a.ChangedOutlines)`r`nBackup: $backup"
+        [Windows.Forms.MessageBox]::Show("Colored $($a.Count) word(s) in $($a.ChangedOutlines) outline(s).`r`n`r`nBackup:`r`n$backup", 'OneNote Replace', [Windows.Forms.MessageBoxButtons]::OK, [Windows.Forms.MessageBoxIcon]::Information) | Out-Null
     }
     catch { Show-Exception $_.Exception }
     finally { $form.UseWaitCursor = $false }

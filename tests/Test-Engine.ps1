@@ -132,8 +132,33 @@ $script:ReplacePageXml = @'
 </one:Page>
 '@
 
+$script:WordPageXml = @'
+<one:Page ID="{PAGE-5}" lastModifiedTime="2026-11-27T12:20:00.000Z" pageLevel="0" xmlns:one="http://schemas.microsoft.com/office/onenote/2013/onenote">
+  <one:Outline objectID="{OUT-W}">
+    <one:OEChildren>
+      <one:OE objectID="{OE-W1}">
+        <one:T><![CDATA[<span style='font-family:"Century Schoolbook"'>alpha beta gamma</span>]]></one:T>
+      </one:OE>
+      <one:OE objectID="{OE-W2}">
+        <one:T><![CDATA[<a href="https://example.com/beta/page">beta link</a>]]></one:T>
+      </one:OE>
+      <one:OE objectID="{OE-W3}">
+        <one:T><![CDATA[<b>beta</b> bold and betaplain here]]></one:T>
+      </one:OE>
+    </one:OEChildren>
+  </one:Outline>
+  <one:Outline objectID="{OUT-W2}">
+    <one:OEChildren>
+      <one:OE objectID="{OE-W4}">
+        <one:T><![CDATA[Second outline without the word]]></one:T>
+      </one:OE>
+    </one:OEChildren>
+  </one:Outline>
+</one:Page>
+'@
+
 Test-Case 'FunctionsOnly exposes the engine functions' {
-    foreach ($name in 'Reset-ColonColorsInMarkup', 'Assert-MinimalUpdatePayload', 'Assert-WhiteCanvas', 'Save-Backup', 'Assert-PageUnchanged', 'Get-ColonColorAnalysis', 'Analyze-Page', 'New-SnapshotFromXml') {
+    foreach ($name in 'Reset-ColonColorsInMarkup', 'Add-WordColorInMarkup', 'Assert-MinimalUpdatePayload', 'Assert-WhiteCanvas', 'Save-Backup', 'Assert-PageUnchanged', 'Get-ColonColorAnalysis', 'Get-WordColorAnalysis', 'Analyze-Page', 'New-SnapshotFromXml') {
         Assert-True ($null -ne (Get-Command $name -ErrorAction SilentlyContinue)) "Function $name is not available after -FunctionsOnly"
     }
 }
@@ -315,6 +340,73 @@ Test-Case 'Replace: no match produces no outlines and no writable payload' {
     Assert-Equal 0 $analysis.Count 'Nothing should match'
     Assert-Equal 0 (Get-OutlineIds $analysis.UpdateXml).Count 'The payload should hold no outlines'
     Assert-Throws { Assert-MinimalUpdatePayload $analysis.UpdateXml $snapshot } 'no outlines' 'An empty payload must be refused'
+}
+
+Test-Case 'Word: only the selected words are colored' {
+    $snapshot = New-SnapshotFromXml '{PAGE-5}' $script:WordPageXml
+    $regex = New-FindRegex 'beta' $false $true
+    $analysis = Get-WordColorAnalysis $snapshot $regex '#C00000'
+    Assert-Equal 3 $analysis.Count 'Three whole-word matches should be found'
+    Assert-Equal 1 $analysis.ChangedOutlines 'One outline should change'
+    Assert-Match $analysis.UpdateXml 'alpha <span style="color:#c00000">beta</span> gamma' 'Only the middle word should be wrapped'
+}
+
+Test-Case 'Word: adjacent runs and emphasis stay byte-identical' {
+    $result = Add-WordColorInMarkup '<b>beta</b> bold and betaplain here' (New-FindRegex 'beta' $false $true) '#C00000'
+    Assert-Equal 1 $result.Count 'Only the standalone bold word should match'
+    Assert-Match $result.Content '^<b><span style="color:#c00000">beta</span></b> bold and betaplain here$' 'The bold tags and the neighbouring text must not change'
+}
+
+Test-Case 'Word: hyperlink destination is preserved' {
+    $snapshot = New-SnapshotFromXml '{PAGE-5}' $script:WordPageXml
+    $regex = New-FindRegex 'beta' $false $true
+    $analysis = Get-WordColorAnalysis $snapshot $regex '#C00000'
+    Assert-Equal 1 $analysis.HyperlinkMatches 'The link name match should be counted'
+    Assert-Match $analysis.UpdateXml 'href="https://example.com/beta/page"' 'The destination must survive, including the matching word in the URL'
+    Assert-Match $analysis.UpdateXml '<a href="https://example.com/beta/page"><span style="color:#c00000">beta</span> link</a>' 'The link name should be colored inside the anchor'
+}
+
+Test-Case 'Word: an already colored word is not wrapped again' {
+    $once = Add-WordColorInMarkup 'alpha beta gamma' (New-FindRegex 'beta' $false $true) '#C00000'
+    Assert-Equal 1 $once.Count 'The first pass should color one word'
+    $twice = Add-WordColorInMarkup $once.Content (New-FindRegex 'beta' $false $true) '#C00000'
+    Assert-Equal 0 $twice.Count 'A second pass must find nothing to color'
+    Assert-Equal $once.Content $twice.Content 'The second pass must not change the markup'
+}
+
+Test-Case 'Word: a word inside an attribute is not colored' {
+    $result = Add-WordColorInMarkup '<a href="https://example.com/beta">gamma</a>' (New-FindRegex 'beta' $false $true) '#C00000'
+    Assert-Equal 0 $result.Count 'URL text must not be treated as visible text'
+    Assert-Equal '<a href="https://example.com/beta">gamma</a>' $result.Content 'The markup must stay unchanged'
+}
+
+Test-Case 'Word: payload lists only outlines that contain matches' {
+    $snapshot = New-SnapshotFromXml '{PAGE-5}' $script:WordPageXml
+    $regex = New-FindRegex 'beta' $false $true
+    $analysis = Get-WordColorAnalysis $snapshot $regex '#C00000'
+    $ids = Get-OutlineIds $analysis.UpdateXml
+    Assert-Equal 1 $ids.Count 'The payload should hold one outline'
+    Assert-Equal '{OUT-W}' $ids[0] 'Only the changed outline should be submitted'
+    Assert-NotMatch $analysis.UpdateXml 'Second outline without the word' 'The unrelated outline must not be submitted'
+    Assert-True (Assert-MinimalUpdatePayload $analysis.UpdateXml $snapshot) 'The word color payload should validate'
+}
+
+Test-Case 'Word: Century Schoolbook survives the coloring' {
+    $snapshot = New-SnapshotFromXml '{PAGE-5}' $script:WordPageXml
+    $regex = New-FindRegex 'beta' $false $true
+    $analysis = Get-WordColorAnalysis $snapshot $regex '#C00000'
+    Assert-Match $analysis.UpdateXml 'font-family:"Century Schoolbook"' 'Century Schoolbook must survive'
+    Assert-Match $analysis.UpdateXml 'alpha' 'The paragraph text must stay'
+    Assert-Match $analysis.UpdateXml 'gamma' 'The paragraph text must stay'
+}
+
+Test-Case 'Word: an invalid color is rejected and shorthand expands' {
+    $snapshot = New-SnapshotFromXml '{PAGE-5}' $script:WordPageXml
+    $regex = New-FindRegex 'beta' $false $true
+    Assert-Throws { Get-WordColorAnalysis $snapshot $regex 'red' } 'RRGGBB' 'A named color must be refused'
+    Assert-Throws { Get-WordColorAnalysis $snapshot $regex '#12345' } 'RRGGBB' 'A malformed color must be refused'
+    $short = Get-WordColorAnalysis (New-SnapshotFromXml '{PAGE-5}' $script:WordPageXml) $regex '#C00'
+    Assert-Match $short.UpdateXml 'color:#cc0000' 'Shorthand #C00 should expand to #cc0000'
 }
 
 Write-Host ''
