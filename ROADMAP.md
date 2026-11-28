@@ -28,17 +28,21 @@ Test command: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\T
 
 ## v3.5 word coloring
 
-Branch: `feat/v3.5-word-coloring`
+Branch: `feat/v3.5-word-coloring`, branched from `feat/v3.4-colon-color`
 
 Add isolated word coloring on top of the minimal-outline engine. The feature changes the selected words and leaves adjacent runs, paragraph styles, and hyperlink destinations intact.
 
+Status: implemented. `Add-WordColorInMarkup` wraps each matched word in its own span inside the existing text run, and `Get-WordColorAnalysis` routes the change through the same engine as replace and colon reset. The UI exposes **Preview word color** and **Color words** with a `#RRGGBB` field. The executable metadata version is 3.5.0.
+
 Acceptance checks:
 
-- Preview lists the selected words and target outlines.
-- Apply changes no unrelated text.
-- The page retains Century Schoolbook and existing emphasis.
-- The backup and preview gates remain active.
+- Preview lists the selected words and target outlines. Covered by the word preview counts.
+- Apply changes no unrelated text. Covered by the adjacent run test.
+- The page retains Century Schoolbook and existing emphasis. Covered by the style preservation test.
+- The backup and preview gates remain active. Covered by the backup and canvas tests.
 - The feature lands as one isolated commit on its branch.
+
+Test command: `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Engine.ps1`
 
 ## Release sequence
 
