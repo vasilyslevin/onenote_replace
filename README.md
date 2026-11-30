@@ -12,6 +12,8 @@ OneNote Replace is a small, source-auditable Windows utility for finding and rep
 - Requires explicit confirmation before writing.
 - Detects page changes between analysis and update.
 - Creates a local XML backup before applying replacements.
+- Resets colored colons to `#000000` or automatic color through minimal-outline updates.
+- Colors selected words in place without touching adjacent text or markup.
 - Contains no network or telemetry code.
 
 ## Formatting safety
@@ -21,6 +23,34 @@ OneNote Replace preserves the original rich-text markup and submits only page-le
 The utility changes visible text between markup tags without rewriting surrounding font, size, emphasis, color, or hyperlink attributes. Hyperlink display names can change, but their destination addresses remain unchanged.
 
 Use OneNote's white page canvas while applying replacements. OneNote dark mode normally changes only the display, but programmatic updates made while the canvas is dark can normalize automatic text colors unexpectedly. You may switch back to the dark canvas after the update.
+
+The apply step refuses a dark canvas and warns when the canvas color cannot be verified. OneNote COM does not report the canvas color, so the check reads `ONENOTE_CANVAS_COLOR` (`#FFFFFF`, `#1F1F1F`, or `unknown`) when the variable is set, and the confirmation dialog carries the same instruction.
+
+## Colon color reset (v3.4)
+
+**Preview colon colors** lists each colon that sits inside a colored text span and names the page-level outlines that will change. **Reset colon colors** writes `#000000` to those spans, or removes the color declaration when **Colon color: automatic** is checked. Only the color declaration of the enclosing span changes, so the surrounding font, size, emphasis, and hyperlink destination stay intact.
+
+A colon that already uses the target color is not a match, an uncolored colon is never touched, and a second pass reports nothing to change.
+
+Every gate from the replacement path applies: preview, white canvas, minimal outlines, local backup, and page-change detection. The payload validator refuses a full-page submission, an outline from another page, and an outline without a change before OneNote is called.
+
+## Word coloring (v3.5)
+
+**Preview word color** reads the Find text, the case and whole-word options, and the `#RRGGBB` color, then lists every word it would color and the outlines it would change. **Color words** wraps each matched word in its own `span` with that color.
+
+The wrap happens inside the existing text run, so the surrounding font, size, emphasis, and hyperlink destination stay as they were. A word in a link name is colored inside the anchor and the destination keeps its original value, including a URL that contains the same word. A word already painted with the target color is skipped, and a match inside an attribute or URL is never treated as visible text.
+
+The same gates apply: preview, white canvas, minimal outlines, local backup, and page-change detection.
+
+## Tests
+
+The engine tests run without OneNote and without Windows Forms, against constructed page XML:
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Engine.ps1
+```
+
+The suite covers the minimal-outline invariant, payload refusal, the canvas guard, backup creation, page-change abort, hyperlink preservation, colon reset, and word coloring. The script exits with code 1 when a test fails.
 
 ## Requirements
 
